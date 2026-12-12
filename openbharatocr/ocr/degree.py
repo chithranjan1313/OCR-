@@ -1,202 +1,227 @@
-import cv2
-import pytesseract
+
 import re
+from pathlib import Path
+
+import cv2
 import numpy as np
+import pytesseract
 from pytesseract import Output
-from PIL import Image
+
+# Load Tesseract path from project config (respects .env)
+try:
+    from config import TESSERACT_EXE as _TESS_EXE
+    if Path(_TESS_EXE).exists():
+        pytesseract.pytesseract.tesseract_cmd = _TESS_EXE
+except ImportError:
+    pass  # config not available; rely on system PATH
+
+
+def _load_image(image_input):
+    """Load an image from a path or accept an existing OpenCV image array."""
+    if isinstance(image_input, np.ndarray):
+        image = image_input
+    else:
+        image_path = str(Path(image_input))
+        image = cv2.imread(image_path)
+
+        if image is None:
+            raise ValueError(f"Could not read image: {image_path}")
+
+    if image.size == 0:
+        raise ValueError("The input image is empty.")
+
+    return image
 
 
 def preprocess_image(image_path):
     """
-    Preprocesses the image to enhance text for OCR.
+    Load and preprocess a degree certificate image.
 
-    Args:
-        image_path (str): The path to the image.
-
-    Returns:
-        numpy.ndarray: The preprocessed image.
+    Accepts a file path or an OpenCV image array.
+    Returns a processed grayscale image.
     """
-    # Read the image
-    image = cv2.imread(image_path)
+    image = _load_image(image_path)
 
-    # Convert to grayscale
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    if len(image.shape) == 2:
+        gray = image.copy()
+    elif image.shape[2] == 4:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
+    else:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
-    # Apply Gaussian blur to smooth the image
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    # Improve contrast.
+    gray = cv2.equalizeHist(gray)
 
-    # Apply adaptive thresholding to create a binary image
-    binary = cv2.adaptiveThreshold(
-        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 11, 2
+    # Reduce small noise while preserving text edges.
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+
+    # Sharpen text slightly.
+    sharpen_kernel = np.array(
+        [
+            [-1, -1, -1],
+            [-1,  9, -1],
+            [-1, -1, -1],
+        ],
+        dtype=np.float32,
     )
 
-    # Invert colors for better OCR performance
-    inverted_image = cv2.bitwise_not(binary)
+    processed = cv2.filter2D(gray, -1, sharpen_kernel)
 
-    return inverted_image
-
-
-import re
+    return processed
 
 
 def extract_name(text):
-    """
-    Extracts the recipient's name from the given text.
-
-    This function uses a regular expression to search for patterns commonly found in degree certificates that indicate the recipient's name.
-
-    Args:
-    text: The text extracted from the degree certificate image.
-
-    Returns:
-    The extracted recipient's name as a string, or None if no name is found.
-    """
+    """Extract a likely recipient name from degree-certificate text."""
     patterns = [
-        r"conferred on",
-        r"conferred upon",
-        r"awarded to",
-        r"certify that",
-        r"certifies that",
-        r"testify that",
-        r"known that",
-        r"admits",
-        r"granted",
+        r"(?:conferred\s+on|conferred\s+upon|awarded\s+to|"
+        r"certify\s+that|certifies\s+that|testify\s+that|"
+        r"known\s+that|admit(?:s|ted)?\s+that|granted\s+to)"
+        r"\s+(?:Mr\.?|Mrs\.?|Ms\.?|Miss|Dr\.?)?\s*"
+        r"([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+){0,5})"
     ]
 
-    # Create a regex pattern by joining all patterns with an optional whitespace and capturing the name
-    name_pattern = r"(?:{})\s+([A-Z][a-zA-Z' -]+(?:\s[A-Z][a-zA-Z' -]+)*)".format(
-        "|".join(patterns)
-    )
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
 
-    # Compile the regex with case insensitivity
-    regex = re.compile(name_pattern, re.IGNORECASE)
-
-    # Search for the pattern in the input text
-    match = regex.search(text)
-
-    if match:
-        return match.group(1).strip()
+        if match:
+            name = match.group(1).strip(" .,:;\n\t")
+            if name:
+                return name
 
     return None
 
 
-def extract_degree_name(input):
-    """
-    Extracts the degree name from the given text.
-
-    This function uses a regular expression to match common degree abbreviations (e.g., B.A., Ph.D.) and full names (e.g., Bachelor of Science) found in degree certificates.
-
-    Args:
-    text: The text extracted from the degree certificate image.
-
-    Returns:
-    The extracted degree name as a string, or None if no degree name is found.
-    """
-    regex = re.compile(
-        r"\b(?:Bachelor|Bachelors|Master|Doctor|Associate|B\.A\.|B\.Sc\.|M\.A\.|M\.Sc\.|Ph\.D\.|M\.B\.A\.|B\.E\.|B\.Tech|M\.E\.|M\.Tech|B\.Com|M\.Com|B\.Ed|M\.Ed|B\.Pharm|M\.Pharm|B\.Arch|M\.Arch|LL\.B|LL\.M|D\.Phil|D\.Lit|BFA|MFA|MRes|MSt)\s*(?:of\s*[A-Za-z]+)?\b",
+def extract_degree_name(text):
+    """Extract a likely degree or qualification name."""
+    pattern = re.compile(
+        r"\b(?:"
+        r"Bachelor(?:'s)?|Master(?:'s)?|Doctor(?:ate)?|Associate"
+        r"|B\.?\s?A\.?|B\.?\s?Sc\.?|M\.?\s?A\.?|M\.?\s?Sc\.?"
+        r"|Ph\.?\s?D\.?|M\.?\s?B\.?\s?A\.?|B\.?\s?E\.?"
+        r"|B\.?\s?Tech\.?|M\.?\s?E\.?|M\.?\s?Tech\.?"
+        r"|B\.?\s?Com\.?|M\.?\s?Com\.?|B\.?\s?Ed\.?|M\.?\s?Ed\.?"
+        r"|B\.?\s?Pharm\.?|M\.?\s?Pharm\.?|B\.?\s?Arch\.?"
+        r"|M\.?\s?Arch\.?|LL\.?\s?B\.?|LL\.?\s?M\.?"
+        r"|BFA|MFA|MRes|MSt"
+        r")\b"
+        r"(?:\s+(?:of|in|for)\s+[A-Za-z&'-]+(?:\s+[A-Za-z&'-]+){0,5})?",
         re.IGNORECASE,
     )
-    match = re.search(regex, input)
+
+    match = pattern.search(text)
+
     if match:
         return match.group(0).strip()
+
     return None
 
 
-def extract_institution_name(input):
-    """
-    Extracts the institution name (university, college, etc.) from the given text.
+def extract_institution_name(text):
+    """Extract a likely institution name from degree-certificate text."""
+    patterns = [
+        r"(?:awarded\s+by|conferred\s+by|issued\s+by|"
+        r"university\s+of|college\s+of)\s+"
+        r"([A-Z][A-Za-z&.,' -]{2,100})",
+        r"([A-Z][A-Za-z&.,' -]{2,80}"
+        r"(?:University|College|Institute))",
+        r"((?:University|College|Institute)"
+        r"\s+of\s+[A-Z][A-Za-z&.,' -]{2,80})",
+    ]
 
-    This function uses a regular expression to match various formats of institution names that might be present in degree certificates. It covers names like "Massachusetts Institute of Technology" or "University of California, Berkeley".
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
 
-    Args:
-    text: The text extracted from the degree certificate image.
+        if match:
+            candidate = match.group(1).strip(" .,:;\n\t")
 
-    Returns:
-    The extracted institution name as a string, or None if no institution name is found.
-    """
-    regex = re.compile(
-        r"\b(?:College of [A-Za-z\s]+|[A-Z][a-z]*\sInstitute of [A-Za-z]+|(?:UNIVERSITY OF [A-Za-z]+|[w A-Za-z]*\s(University|Aniversity)?))",
-        re.IGNORECASE,
-    )
-    match = re.search(regex, input)
-    if match:
-        return match.group(0).strip()
+            # Avoid returning a sentence that includes later certificate text.
+            candidate = re.split(
+                r"\b(?:hereby|having|who|after|in recognition|"
+                r"dated|on the)\b",
+                candidate,
+                maxsplit=1,
+                flags=re.IGNORECASE,
+            )[0].strip()
+
+            if candidate:
+                return candidate
+
     return None
 
 
-def extract_year_of_passing(input):
-    """
+def extract_year_of_passing(text):
+    """Extract a four-digit year, preferably near a graduation-related label."""
+    patterns = [
+        r"(?:year\s+of\s+passing|graduated\s+in|"
+        r"passed\s+in|completed\s+in|awarded\s+in|"
+        r"conferred\s+in)\D{0,30}(19\d{2}|20\d{2})",
+        r"\b(19\d{2}|20\d{2})\b",
+    ]
 
-    This function uses a regular expression to search for common patterns indicating the year of passing in degree certificates, such as "year of passing" or "in the year".
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
 
-    Args:
-    text: The text extracted from the degree certificate image.
+        if match:
+            return match.group(1)
 
-    Returns:
-    The extracted year of passing as a string, or None if no year of passing is found.
-    """
-    regex = re.compile(
-        r"\b(nineteen (hundred|hundred and) (one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|twenty[- ]one|twenty[- ]two|twenty[- ]three|twenty[- ]four|twenty[- ]five|twenty[- ]six|twenty[- ]seven|twenty[- ]eight|twenty[- ]nine|thirty|forty|fifty|sixty|seventy|eighty|ninety)([- ](one|two|three|four|five|six|seven|eight|nine))?|\d{4}|(two|too|tfoo|tw)\s*(thousand|thousand and)\s*(one|two|three|four|five|six|seven|eight|nine|ten|tex|eleven|twelve|thirteen|fourteen|fifteen|fiventy|sixteen|seventeen|eighteen|nineteen|twenty|twenty[- ]one|twenty[- ]two|twenty[- ]three|twenty[- ]four|twenty[- ]five|twenty[- ]six|twenty[- ]seven|twenty[- ]eight|twenty[- ]nine))\b",
-        re.IGNORECASE,
-    )
-    match = re.search(regex, input)
-    if match:
-        return match.group(1)
     return None
 
 
 def check_image_quality(image_path):
-    image = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    """
+    Perform a basic image-quality check.
 
-    variance_of_laplacian = cv2.Laplacian(image, cv2.CV_64F).var()
+    This is a heuristic, not a guarantee that OCR will succeed.
+    """
+    try:
+        image = _load_image(image_path)
 
-    mean_brightness = image.mean()
+        if len(image.shape) == 2:
+            gray = image
+        elif image.shape[2] == 4:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
+        else:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
 
-    return variance_of_laplacian > 50 and mean_brightness > 50
+        if gray.shape[0] < 100 or gray.shape[1] < 100:
+            return False
 
+        sharpness = cv2.Laplacian(gray, cv2.CV_64F).var()
+        brightness = float(gray.mean())
 
-def preprocess_image(image_path):
-    gray = cv2.cvtColor(image_path, cv2.COLOR_BGR2GRAY)
+        return sharpness > 20 and 30 < brightness < 250
 
-    gray = cv2.equalizeHist(gray)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 1))
-
-    processed = cv2.dilate(gray, kernel, iterations=1)
-
-    processed = cv2.erode(processed, kernel, iterations=1)
-
-    sharpen_kernel = np.array([[-1, -1, -1], [-1, 9, -1], [-1, -1, -1]])
-
-    sharpened = cv2.filter2D(processed, -1, sharpen_kernel)
-
-    return sharpened
+    except (ValueError, cv2.error, TypeError):
+        return False
 
 
 def parse_degree_certificate(image_path):
     """
-    Parses information from a degree certificate image.
+    Extract likely degree-certificate fields using Tesseract OCR.
 
-    This function takes the path to a degree certificate image and attempts to extract the following information using regular expressions and Tesseract OCR:
-
-        * Recipient's Name
-        * Degree Name
-        * University Name
-        * Year of Passing
-
-    Args:
-        image_path (str): The path to the degree certificate image file.
-
-    Returns:
-        dict: A dictionary containing the extracted information with keys "Name", "Degree Name", "University Name", and "Year of Passing". The values can be None if the corresponding information is not found in the image.
+    Returns a dictionary with Name, Degree Name, University Name,
+    and Year of Passing. A value of None means the field was not
+    identified by the extraction rules; it does not prove absence.
     """
-    if not check_image_quality(image_path):
-        return "Image quality is too low to process."
+    image = _load_image(image_path)
 
-    image = cv2.imread(image_path)
-    gray_image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    preprocessed_image = preprocess_image(image_path)
-    extracted_text = pytesseract.image_to_string(gray_image, output_type=Output.STRING)
+    if not check_image_quality(image):
+        raise ValueError(
+            "Image quality is too low or the image is unsuitable. "
+            "Try a sharper, properly lit, higher-resolution image."
+        )
+
+    preprocessed_image = preprocess_image(image)
+
+    # Extract text from the processed image.
+    extracted_text = pytesseract.image_to_string(
+        preprocessed_image,
+        config="--psm 6",
+        output_type=Output.STRING,
+    )
+    print("\n--- RAW OCR TEXT ---")
+    print(repr(extracted_text))
+    print("--- END RAW OCR TEXT ---\n")
 
     degree_info = {
         "Name": extract_name(extracted_text),
@@ -209,19 +234,20 @@ def parse_degree_certificate(image_path):
 
 
 def degree(image_path):
-    """
-    Convenience function to parse degree certificate information.
-
-    This function simply calls `parse_degree_certificate` and returns the resulting dictionary.
-
-    Args:
-        image_path (str): The path to the degree certificate image file.
-
-    Returns:
-        dict: A dictionary containing the extracted information from the degree certificate (same as the output of `parse_degree_certificate`).
-    """
+    """Compatibility wrapper for the existing package API."""
     return parse_degree_certificate(image_path)
 
 
 if __name__ == "__main__":
-    parse_degree_certificate("path/to/degree_certificate.jpeg")
+    sample_path = input(
+        "Enter the path to a degree certificate image: "
+    ).strip().strip('"')
+
+    try:
+        import json
+
+        result = degree(sample_path)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+    except Exception as exc:
+        print(f"Extraction failed: {type(exc).__name__}: {exc}")

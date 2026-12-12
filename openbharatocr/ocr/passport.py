@@ -160,6 +160,82 @@ def extract_details(input):
     return gender, name, surname
 
 
+def extract_mrz(text):
+    """
+    Extracts and parses MRZ (Machine Readable Zone) from passport text.
+
+    MRZ format (TD3 - 2 lines, 44 chars each):
+    Line 1: P<CCCSURNAME<<GIVEN<NAMES<<<<<<<<<
+    Line 2: PASSPORT_NUMBER<<CHECK_DIGITDOB<<CHECK_DIGITEXPIRY<<CHECK_DIGIT...
+
+    Args:
+        text (str): The OCR text containing MRZ lines.
+
+    Returns:
+        dict: A dictionary containing parsed MRZ fields or empty dict if not found.
+    """
+    lines = text.split('\n')
+    mrz_lines = []
+    for line in lines:
+        if re.match(r'^[A-Z0-9<]{30,}$', line.strip()):
+            mrz_lines.append(line.strip())
+
+    if len(mrz_lines) < 2:
+        return {}
+
+    line1 = mrz_lines[-2]
+    line2 = mrz_lines[-1]
+
+    if not line1.startswith('P<') or len(line1) < 44 or len(line2) < 44:
+        return {}
+
+    try:
+        # Parse line 1: P<CCCSURNAME<<GIVEN<NAMES<<<<<<<<<
+        country = line1[2:5]
+        name_part = line1[5:]
+        if '<<' in name_part:
+            surname_part, given_part = name_part.split('<<', 1)
+            surname = surname_part.replace('<', ' ').strip()
+            given = given_part.replace('<', ' ').strip()
+        else:
+            surname = name_part.replace('<', ' ').strip()
+            given = ""
+
+        # Parse line 2: PASSPORT_NUMBER<<CHECK_DIGITDOB<<CHECK_DIGITEXPIRY<<CHECK_DIGIT
+        passport = line2[0:9].replace('<', '')
+        dob_raw = line2[13:21]
+        expiry_raw = line2[21:29]
+        sex = line2[20] if len(line2) > 20 else ""
+
+        # Parse dates: YYMMDD -> DD/MM/YYYY
+        def parse_mrz_date(date_str):
+            if len(date_str) != 6 or not date_str.isdigit():
+                return ""
+            year = int(date_str[0:2])
+            month = date_str[2:4]
+            day = date_str[4:6]
+            # Determine century: if year > 50, assume 1900s, else 2000s
+            full_year = 1900 + year if year > 50 else 2000 + year
+            return f"{day}/{month}/{full_year}"
+
+        dob = parse_mrz_date(dob_raw)
+        expiry = parse_mrz_date(expiry_raw)
+
+        gender = "Male" if sex == "M" else "Female" if sex == "F" else ""
+
+        return {
+            "Surname": surname,
+            "Given Name": given,
+            "Passport Number": passport,
+            "Date of Birth": dob,
+            "Expiry Date": expiry,
+            "Gender": gender,
+            "Nationality": country,
+        }
+    except Exception:
+        return {}
+
+
 def extract_passport_details(image_path):
     """
     Extracts passport details from an image using a combination of OCR and text processing.
@@ -174,6 +250,7 @@ def extract_passport_details(image_path):
     6. Extracts passport number using a regular expression from the original text.
     7. Extracts places (PoB, PoI) based on text following the last date.
     8. Extracts name, surname, and gender using heuristics on cleaned preprocessed text.
+    9. Parses MRZ if available for more reliable data.
 
     Args:
         image_path (str): The path to the passport image.
@@ -192,18 +269,33 @@ def extract_passport_details(image_path):
     image = Image.open("preprocessed_image.jpg")
     clean_text = pytesseract.image_to_string(image)
 
-    dates = extract_all_dates(extracted_text)
-    dob = dates[0] if len(dates) > 0 else ""
-    doi = dates[1] if len(dates) > 1 else ""
-    expiry_date = dates[2] if len(dates) > 2 else ""
+    # Try MRZ extraction first (more reliable)
+    mrz_data = extract_mrz(extracted_text)
 
-    passport_number = extract_passport_number(extracted_text)
+    dates = extract_all_dates(extracted_text)
+    dob = mrz_data.get("Date of Birth", dates[0] if len(dates) > 0 else "")
+    doi = dates[1] if len(dates) > 1 else ""
+    expiry_date = mrz_data.get("Expiry Date", dates[2] if len(dates) > 2 else "")
+
+    passport_number = mrz_data.get("Passport Number", extract_passport_number(extracted_text))
 
     places = extract_all_places(extracted_text)
     pob = places[-2] if len(places) > 1 else ""
     poi = places[-1] if len(places) > 0 else ""
 
-    gender, name, surname = extract_details(clean_text)
+    gender = mrz_data.get("Gender", "")
+    name = mrz_data.get("Given Name", "")
+    surname = mrz_data.get("Surname", "")
+
+    # Fallback to heuristic extraction if MRZ didn't provide names
+    if not name or not surname:
+        fallback_gender, fallback_name, fallback_surname = extract_details(clean_text)
+        if not gender:
+            gender = fallback_gender
+        if not name:
+            name = fallback_name
+        if not surname:
+            surname = fallback_surname
 
     return {
         "Name": name,

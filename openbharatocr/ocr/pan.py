@@ -14,13 +14,12 @@ class PANCardExtractor:
 
         # This regex should catch all valid PAN numbers (5 letters, 4 digits, 1 letter)
         self.pan_pattern = r"[A-Z]{5}[0-9]{4}[A-Z]{1}"
-
-        # Common date formats we see on PAN cards - could expand this if needed
         self.date_patterns = [
-            r"\d{2}/\d{2}/\d{4}",
-            r"\d{2}-\d{2}-\d{4}",
-            r"\d{2}\.\d{2}\.\d{4}",
+            r"\d{1,2}/\d{1,2}/\d{4}",
+            r"\d{1,2}-\d{1,2}-\d{4}",
+            r"\d{1,2}\.\d{1,2}\.\d{4}",
         ]
+
 
         # Keywords that typically appear near different fields on PAN cards
         # Adding both English and Hindi terms since PAN cards have both

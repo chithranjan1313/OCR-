@@ -1,6 +1,6 @@
 # Core OCR libraries
 pytesseract==0.3.10
-paddlepaddle==3.0.0
+# paddlepaddle==3.2.2   # Optional: uncomment if PaddleOCR needed
 easyocr==1.7.1
 
 # Image processing
@@ -8,13 +8,23 @@ opencv-python==4.6.0.66
 numpy==1.26.4
 Pillow>=9.0.0
 
-# Text processing
+# PDF support (required for multi-page PDFs)
+pymupdf>=1.23.0
+
+# Excel schema loading
+openpyxl>=3.1.0
+
+# Text / fuzzy matching
 fuzzywuzzy==0.18.0
-python-Levenshtein==0.12.2  # For faster fuzzywuzzy operations
+python-Levenshtein>=0.12.0   # Speeds up fuzzywuzzy
+
+# Environment variable management
+python-dotenv>=1.0.0
+
+# Web UI
+streamlit>=1.30.0
+pandas>=2.0.0          # tables in the workspace UI
 
 # Optional dependencies (uncomment if needed)
 # tensorflow==2.15.0  # For advanced deep learning models
-# pyannote.audio==3.0.0  # For audio processing
-# transformers==4.36.0  # For transformer-based models
-# boto3==1.26.106  # For AWS S3 integration
-# scipy==1.10.1  # For scientific computing
+# boto3==1.26.106     # For AWS S3 integration

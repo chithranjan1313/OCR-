@@ -1,17 +1,48 @@
+# ── Credentials & Secrets ──────────────────────────────────────────────────
+.env
+
+# ── Images & Documents (do not track actual student docs) ──────────────────
 *.png
 *.jpg
 *.jpeg
+*.pb
+
+# ── Notebook artifacts ─────────────────────────────────────────────────────
 *.ipynb_checkpoints
 *.ipynb
-*.pb
-*.json
-*.csv
+
+# ── Model weights ──────────────────────────────────────────────────────────
 */*.h5
 */*.*.hdf5
+
+# ── OCR debug output (may contain sensitive data) ──────────────────────────
+ocr_output/
+image.jpg
+preprocessed_image.jpg
+preprocessed.png
+
+# ── Reports (may contain PII) ──────────────────────────────────────────────
+batch_reports/
+
+# ── Python caches ──────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# ── Virtual environments ────────────────────────────────────────────────────
+venv/
+venv311/
+openbharatocr_env/
+
+# ── Build artifacts ─────────────────────────────────────────────────────────
+*.egg-info/
+dist/
+build/
+
+# ── Misc legacy ignores ─────────────────────────────────────────────────────
 logs_127
 sample
 SynthImageDataset
 Test_data
 Val_data
-__pycache__
-openbharatocr_env/
